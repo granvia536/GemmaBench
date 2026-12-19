@@ -82,7 +82,7 @@ class MainActivity : Activity() {
         content.addView(runGpu)
         content.addView(runBoth)
         content.addView(gap(10))
-        content.addView(text("Each run uses the same prompt and generation settings. GPU is marked unavailable if the GPU backend fails; no CPU fallback is counted as a GPU result.", 12, 0xFF9EADBD.toInt()))
+        content.addView(text("Each run uses LiteRT-LM's native benchmark with the same 128-token prefill and 128-token decode target. GPU is marked unavailable if its backend fails; no CPU fallback is counted as a GPU result.", 12, 0xFF9EADBD.toInt()))
         content.addView(gap(18))
         content.addView(section("RESULTS"))
         results = text("No benchmark results yet.", 14, 0xFFE4EAF1.toInt())
@@ -90,7 +90,7 @@ class MainActivity : Activity() {
         content.addView(actionButton("EXPORT RESULTS / DIAGNOSTIC LOG") { exportResults() })
         content.addView(actionButton("IMPORT TEXT DIAGNOSTIC") { importDiagnostic() })
         content.addView(gap(18))
-        content.addView(text("Measurement note: LiteRT-LM streams text chunks. This first version reports streamed chunks per second as a token-rate proxy, alongside output characters and elapsed time. It does not pretend chunk count is an exact tokenizer token count.", 12, 0xFF9EADBD.toInt()))
+        content.addView(text("Measurement note: tokens/second comes from LiteRT-LM's native benchmark telemetry, reported separately for prompt prefill and answer decode. Both backends receive identical benchmark settings.", 12, 0xFF9EADBD.toInt()))
         setContentView(root)
     }
 
@@ -140,59 +140,34 @@ class MainActivity : Activity() {
         }
     }
 
+    @OptIn(com.google.ai.edge.litertlm.ExperimentalApi::class)
     private fun runOne(file: File, backendName: String): String {
         val started = System.currentTimeMillis()
-        var engine: Engine? = null
-        var chunks = 0
-        var chars = 0
-        var firstMs = -1L
-        var generationMs = 0L
-        var loadMs = 0L
-        var failure: String? = null
-        try {
+        return try {
             val backend = if (backendName == "GPU") Backend.GPU() else Backend.CPU()
-            val loadStart = System.nanoTime()
-            val created = Engine(EngineConfig(
+            // LiteRT-LM's native benchmark reports true prefill/decode token counts
+            // and tokens/second; this is more accurate than counting text chunks.
+            val info = com.google.ai.edge.litertlm.benchmark(
                 modelPath = file.absolutePath,
                 backend = backend,
-                cacheDir = cacheDir.absolutePath
-            ))
-            created.initialize()
-            engine = created
-            loadMs = (System.nanoTime() - loadStart) / 1_000_000L
-            val conversation = engine.createConversation()
-            try {
-                val genStart = System.nanoTime()
-                runBlocking {
-                    conversation.sendMessageAsync(prompt).collect { part ->
-                        val piece = part.toString()
-                        if (chunks == 0) firstMs = (System.nanoTime() - genStart) / 1_000_000L
-                        chunks++
-                        chars += piece.length
-                    }
-                }
-                generationMs = (System.nanoTime() - genStart) / 1_000_000L
-            } finally {
-                conversation.close()
+                prefillTokens = 128,
+                decodeTokens = 128,
+                cacheDir = cacheDir.absolutePath,
+                prompt = prompt
+            )
+            val totalSec = (System.currentTimeMillis() - started) / 1000.0
+            val ram = (getSystemService(ACTIVITY_SERVICE) as ActivityManager).let {
+                val mi = ActivityManager.MemoryInfo(); it.getMemoryInfo(mi); mi.availMem / (1024L * 1024L)
             }
+            val battery = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val temp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+            val tempString = if (temp > 0) String.format(Locale.US, "%.1f °C", temp / 10f) else "n/a"
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            "$stamp | $backendName\nEngine + conversation init: ${String.format(Locale.US, "%.2f", info.initTimeInSecond)} sec\nTime to first token: ${String.format(Locale.US, "%.2f", info.timeToFirstTokenInSecond)} sec\nPrefill tokens: ${info.lastPrefillTokenCount}\nPrefill speed: ${String.format(Locale.US, "%.2f", info.lastPrefillTokensPerSecond)} tokens/sec\nDecode tokens: ${info.lastDecodeTokenCount}\nDecode speed: ${String.format(Locale.US, "%.2f", info.lastDecodeTokensPerSecond)} tokens/sec\nTotal benchmark: ${String.format(Locale.US, "%.1f", totalSec)} sec\nAvailable RAM after run: ${ram} MB\nBattery temperature: $tempString"
         } catch (e: Exception) {
-            failure = (e.message ?: e.javaClass.simpleName).take(500)
-        } finally {
-            try { engine?.close() } catch (_: Exception) { }
-        }
-        val rate = if (generationMs > 0) chunks * 1000.0 / generationMs else 0.0
-        val totalSec = (System.currentTimeMillis() - started) / 1000.0
-        val ram = (getSystemService(ACTIVITY_SERVICE) as ActivityManager).let {
-            val mi = ActivityManager.MemoryInfo(); it.getMemoryInfo(mi); mi.availMem / (1024L * 1024L)
-        }
-        val battery = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val temp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
-        val tempString = if (temp > 0) String.format(Locale.US, "%.1f °C", temp / 10f) else "n/a"
-        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-        return if (failure != null) {
-            "$stamp | $backendName | UNAVAILABLE / FAILED\nReason: $failure\nNo speed result recorded."
-        } else {
-            "$stamp | $backendName\nModel load: ${loadMs} ms\nFirst streamed chunk: ${firstMs} ms\nStream chunks: $chunks\nOutput characters: $chars\nGeneration time: ${generationMs} ms\nStream chunks/sec (token-rate proxy): ${String.format(Locale.US, "%.2f", rate)}\nTotal run: ${String.format(Locale.US, "%.1f", totalSec)} sec\nAvailable RAM after run: ${ram} MB\nBattery temperature: $tempString"
+            val reason = (e.message ?: e.javaClass.simpleName).take(500)
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            "$stamp | $backendName | UNAVAILABLE / FAILED\nReason: $reason\nNo speed result recorded. The GPU result is not replaced with CPU performance."
         }
     }
 
