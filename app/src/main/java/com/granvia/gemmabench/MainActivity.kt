@@ -128,11 +128,23 @@ class MainActivity : Activity() {
         status.text = "Benchmark running. Keep the app in the foreground…"
         worker.execute {
             val lines = mutableListOf<String>()
-            if (which == "CPU" || which == "BOTH") lines += runOne(selected, "CPU")
-            if (which == "GPU" || which == "BOTH") lines += runOne(selected, "GPU")
+            fun runThree(backend: String) {
+                repeat(3) { index ->
+                    runOnUiThread { status.text = "Running $backend benchmark • pass ${index + 1} of 3…" }
+                    lines += runOne(selected, backend, index + 1)
+                }
+            }
+            if (which == "CPU" || which == "BOTH") runThree("CPU")
+            if (which == "GPU" || which == "BOTH") runThree("GPU")
+            val averages = listOf("CPU", "GPU").mapNotNull { backend ->
+                val speeds = lines.filter { it.startsWith("$backend • Pass") }.mapNotNull {
+                    Regex("Decode speed: ([0-9.]+) tokens/sec").find(it)?.groupValues?.get(1)?.toDoubleOrNull()
+                }
+                if (speeds.isEmpty()) null else "$backend average decode: ${String.format(Locale.US, "%.2f", speeds.average())} tokens/sec (3 runs)"
+            }.joinToString("\n")
             runOnUiThread {
                 history.addAll(lines)
-                results.text = (history.takeLast(12).joinToString("\n\n") + "\n\n" + deviceSnapshot())
+                results.text = (averages + "\n\n" + history.takeLast(12).joinToString("\n\n") + "\n\n" + deviceSnapshot())
                 status.text = "Benchmark finished."
                 setButtons(true)
                 refreshDeviceInfo()
@@ -141,7 +153,7 @@ class MainActivity : Activity() {
     }
 
     @OptIn(com.google.ai.edge.litertlm.ExperimentalApi::class)
-    private fun runOne(file: File, backendName: String): String {
+    private fun runOne(file: File, backendName: String, pass: Int): String {
         val started = System.currentTimeMillis()
         return try {
             val backend = if (backendName == "GPU") Backend.GPU() else Backend.CPU()
@@ -163,11 +175,11 @@ class MainActivity : Activity() {
             val temp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
             val tempString = if (temp > 0) String.format(Locale.US, "%.1f °C", temp / 10f) else "n/a"
             val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-            "$stamp | $backendName\nEngine + conversation init: ${String.format(Locale.US, "%.2f", info.initTimeInSecond)} sec\nTime to first token: ${String.format(Locale.US, "%.2f", info.timeToFirstTokenInSecond)} sec\nPrefill tokens: ${info.lastPrefillTokenCount}\nPrefill speed: ${String.format(Locale.US, "%.2f", info.lastPrefillTokensPerSecond)} tokens/sec\nDecode tokens: ${info.lastDecodeTokenCount}\nDecode speed: ${String.format(Locale.US, "%.2f", info.lastDecodeTokensPerSecond)} tokens/sec\nTotal benchmark: ${String.format(Locale.US, "%.1f", totalSec)} sec\nAvailable RAM after run: ${ram} MB\nBattery temperature: $tempString"
+            "$backendName • Pass $pass/3 | $stamp\nEngine + conversation init: ${String.format(Locale.US, "%.2f", info.initTimeInSecond)} sec\nTime to first token: ${String.format(Locale.US, "%.2f", info.timeToFirstTokenInSecond)} sec\nPrefill tokens: ${info.lastPrefillTokenCount}\nPrefill speed: ${String.format(Locale.US, "%.2f", info.lastPrefillTokensPerSecond)} tokens/sec\nDecode tokens: ${info.lastDecodeTokenCount}\nDecode speed: ${String.format(Locale.US, "%.2f", info.lastDecodeTokensPerSecond)} tokens/sec\nTotal benchmark: ${String.format(Locale.US, "%.1f", totalSec)} sec\nAvailable RAM after run: ${ram} MB\nBattery temperature: $tempString"
         } catch (e: Exception) {
             val reason = (e.message ?: e.javaClass.simpleName).take(500)
             val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-            "$stamp | $backendName | UNAVAILABLE / FAILED\nReason: $reason\nNo speed result recorded. The GPU result is not replaced with CPU performance."
+            "$backendName • Pass $pass/3 | $stamp | UNAVAILABLE / FAILED\nReason: $reason\nNo speed result recorded. The GPU result is not replaced with CPU performance."
         }
     }
 
