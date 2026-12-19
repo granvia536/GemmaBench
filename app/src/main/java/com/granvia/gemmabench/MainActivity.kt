@@ -165,7 +165,6 @@ class MainActivity : Activity() {
                 prefillTokens = 128,
                 decodeTokens = 128,
                 cacheDir = cacheDir.absolutePath,
-                prompt = prompt
             )
             val totalSec = (System.currentTimeMillis() - started) / 1000.0
             val ram = (getSystemService(ACTIVITY_SERVICE) as ActivityManager).let {
