@@ -237,7 +237,14 @@ class MainActivity : Activity() {
                     status.text = "Diagnostic text loaded locally."
                 }
             }
-        }
+
+            REQUEST_EXPORT -> {
+                val uri = data.data!!
+                contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
+                    writer.write(pendingExport)
+                }
+                status.text = "Results exported."
+            }        }
     }
 
     private fun summarizeDiagnostic(text: String): String {
